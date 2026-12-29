@@ -119,7 +119,8 @@ class VisualFetcher:
         return ((query.source == "archive" and self._search_commons(text, used))
                 or self._search("video", text, spec, used)
                 or (self.pixabay_key and self._search_pixabay(text, spec, used))
-                or self._search("photo", text, spec, used) or None)
+                or self._search("photo", text, spec, used)
+                or (self.pixabay_key and self._search_pixabay_photo(text, spec, used)) or None)
 
     def _search_pixabay(self, query: str, spec: FormatSpec, used: set[str]) -> dict[str, Any] | None:
         try:
@@ -138,6 +139,23 @@ class VisualFetcher:
             # Pixabay cannot filter videos by orientation; a landscape clip would lose most of its width in a Short.
             if asset not in used and file and (file["height"] > file["width"]) == (spec.orientation == "portrait"):
                 return {"asset": asset, "url": file["link"], "kind": "video", "credit": f"{hit['user']} (Pixabay)"}
+        return None
+
+    def _search_pixabay_photo(self, query: str, spec: FormatSpec, used: set[str]) -> dict[str, Any] | None:
+        try:
+            response = self.session.get("https://pixabay.com/api/", timeout=20, params={
+                "key": self.pixabay_key, "q": query, "per_page": 20, "safesearch": "true", "image_type": "photo",
+                "orientation": "vertical" if spec.orientation == "portrait" else "horizontal"})
+            response.raise_for_status()
+            hits = response.json().get("hits", [])
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("Pixabay photo search failed for '%s': %s", query, type(exc).__name__)
+            return None
+        for hit in hits:
+            asset = f"pixabay:photo:{hit['id']}"
+            if asset not in used:
+                return {"asset": asset, "url": hit["largeImageURL"], "kind": "image",
+                        "credit": f"{hit['user']} (Pixabay)"}
         return None
 
     def _search_commons(self, query: str, used: set[str]) -> dict[str, Any] | None:
@@ -167,6 +185,8 @@ class VisualFetcher:
         return None
 
     def _search(self, kind: str, query: str, spec: FormatSpec, used: set[str]) -> dict[str, Any] | None:
+        if not self.api_headers["Authorization"]:
+            return None
         url = f"https://api.pexels.com/{'videos' if kind == 'video' else 'v1'}/search"
         params = {"query": query, "orientation": spec.orientation, "per_page": 20}
         try:
